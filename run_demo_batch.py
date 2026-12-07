@@ -37,7 +37,14 @@ def main() -> None:
         "--shap-permutations",
         type=int,
         default=4,
-        help="Antithetic PermutationSHAP cycles per sample (default 4; 2 for rapid ~78s SHAP; 0 to skip)",
+        help="Antithetic PermutationSHAP cycles per sample (default 4; 0 to skip)",
+    )
+    parser.add_argument(
+        "--shap-grouping",
+        type=str,
+        default="cna_arms_focal",
+        choices=["cna_arms_focal", "cna_arms", "none"],
+        help="SHAP feature grouping mode (default: cna_arms_focal)",
     )
     parser.add_argument(
         "--html",
@@ -88,6 +95,7 @@ def main() -> None:
             sample_id=sid,
             compute_shap=args.shap_permutations > 0,
             shap_permutations=args.shap_permutations,
+            shap_grouping=args.shap_grouping,
             generate_html=args.html,
             true_tumor_type=true_cls,
         )

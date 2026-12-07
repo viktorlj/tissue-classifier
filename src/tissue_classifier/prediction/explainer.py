@@ -16,6 +16,12 @@ from ..reporting.formatting import (
     format_feature_name,
     format_feature_value,
 )
+from .fast_shap import (
+    SHAPGroupingMode,
+    build_shap_grouping,
+    can_use_incremental_engine,
+    run_incremental_permutation_shap,
+)
 from .predictor import PredictionResult, TissuePredictor
 
 DEFAULT_SHAP_SEED = 20261009
@@ -160,13 +166,19 @@ class Top3SHAPResult:
     formatted_feature_values: list[str]
     numeric_display_values: np.ndarray
     top3_explanations: list[ClassSHAPExplanation]
+    shap_grouping: str = "none"
+    raw_union_features: int = 0
+    fast_engine_used: bool = False
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
             "background_donors": self.background_donors,
             "permutations": self.permutations,
+            "shap_grouping": self.shap_grouping,
             "varying_features": self.varying_features,
             "total_union_features": self.total_union_features,
+            "raw_union_features": self.raw_union_features or self.total_union_features,
+            "fast_engine_used": self.fast_engine_used,
             "elapsed_seconds": round(self.elapsed_seconds, 3),
             "max_additivity_residual": self.max_additivity_residual,
             "top3_explanations": [
@@ -230,12 +242,16 @@ class SHAPExplainer:
         n_background: int = 32,
         permutations: int = 8,
         seed: int = DEFAULT_SHAP_SEED,
+        grouping: SHAPGroupingMode = "cna_arms_focal",
+        use_fast_engine: bool = True,
     ) -> None:
         self.predictor = predictor
         self.ref = ref
         self.n_background = n_background
         self.permutations = permutations
         self.seed = seed
+        self.grouping: SHAPGroupingMode = grouping
+        self.use_fast_engine = use_fast_engine
         mode: Literal["primary", "without_cna"] = (
             "primary" if predictor.spec.requires_cna else "without_cna"
         )
@@ -258,23 +274,50 @@ class SHAPExplainer:
         if fg.ndim == 2:
             fg = fg[0]
 
+        fg_union_disp = display_values(
+            fg[None, :], self.coordinate_map, len(self.feature_names)
+        )[0]
+        schema = build_shap_grouping(
+            union_features=self.feature_names,
+            union_coord_map=self.coordinate_map,
+            fg_union_display=fg_union_disp,
+            mode=self.grouping,
+        )
+        unit_names = schema.unit_names
+        unit_display = schema.unit_display_values
+        n_units = len(unit_names)
+
         masker = FoldCoherentMasker(
             foreground=fg,
             backgrounds=self.backgrounds,
-            coordinate_map=self.coordinate_map,
-            n_features=len(self.feature_names),
+            coordinate_map=schema.unit_coord_map,
+            n_features=n_units,
         )
         varying_indices = np.flatnonzero((~masker.invariants(masker.display)).any(axis=0))
         varying = int(len(varying_indices))
         n_classes = len(self.predictor.spec.labels)
-        values = np.zeros((len(self.feature_names), n_classes), dtype=np.float64)
-        error_std = np.zeros((len(self.feature_names), n_classes), dtype=np.float64)
+        values = np.zeros((n_units, n_classes), dtype=np.float64)
+        error_std = np.zeros((n_units, n_classes), dtype=np.float64)
+        used_fast = False
 
         if varying == 0:
             base_values = self.predictor.predict_packed_batch(fg[None, :])[0].astype(np.float64)
+        elif self.use_fast_engine and can_use_incremental_engine(self.predictor.blend):
+            used_fast = True
+            var_vals, base_values, var_std, _fg_fast = run_incremental_permutation_shap(
+                blend=self.predictor.blend,
+                fg_packed=fg,
+                bg_packed=self.backgrounds,
+                unit_coord_map=schema.unit_coord_map,
+                varying_units=varying_indices,
+                n_permutations=self.permutations,
+                seed=self.seed,
+            )
+            values[varying_indices] = var_vals
+            error_std[varying_indices] = var_std
         else:
             sub_masker = _VaryingSubsetMasker(masker, varying_indices)
-            sub_names = [self.feature_names[int(i)] for i in varying_indices]
+            sub_names = [unit_names[int(i)] for i in varying_indices]
             max_evals = max(self.permutations * (2 * varying + 1), 2 * varying + 1)
 
             explainer = shap.PermutationExplainer(
@@ -299,7 +342,7 @@ class SHAPExplainer:
         expected = self.predictor.predict_packed_batch(fg[None, :])[0].astype(np.float64)
         residuals = np.abs(base_values + values.sum(axis=0) - expected)
         max_residual = float(residuals.max())
-        if values.shape != (len(self.feature_names), len(self.predictor.spec.labels)):
+        if values.shape != (n_units, len(self.predictor.spec.labels)):
             raise ValueError(f"Unexpected SHAP values shape: {values.shape}")
         if not np.isfinite(values).all():
             raise ValueError("Nonfinite SHAP values encountered")
@@ -311,13 +354,13 @@ class SHAPExplainer:
         hgvsp_map = build_hgvsp_lookup(usable_maf) if usable_maf is not None else {}
         disp_names = [
             format_feature_name(fname, hgvsp_lookup=hgvsp_map, max_len=36)
-            for fname in self.feature_names
+            for fname in unit_names
         ]
         fmt_vals = [
-            format_feature_value(fname, float(masker.display[i]))
-            for i, fname in enumerate(self.feature_names)
+            format_feature_value(fname, float(unit_display[i]))
+            for i, fname in enumerate(unit_names)
         ]
-        modalities = [classify_feature_modality(fname) for fname in self.feature_names]
+        modalities = [classify_feature_modality(fname) for fname in unit_names]
 
         labels = self.predictor.spec.labels
         top3_exps: list[ClassSHAPExplanation] = []
@@ -332,7 +375,7 @@ class SHAPExplainer:
             exp_obj = shap.Explanation(
                 values=cls_vals.astype(np.float32),
                 base_values=cls_base,
-                data=masker.display.copy(),
+                data=unit_display.copy(),
                 display_data=np.array(fmt_vals, dtype=object),
                 feature_names=disp_names,
             )
@@ -342,10 +385,10 @@ class SHAPExplainer:
 
             top_pos = [
                 FeatureContribution(
-                    raw_feature=self.feature_names[int(i)],
+                    raw_feature=unit_names[int(i)],
                     display_name=disp_names[int(i)],
                     formatted_value=fmt_vals[int(i)],
-                    numeric_value=float(masker.display[int(i)]),
+                    numeric_value=float(unit_display[int(i)]),
                     modality=modalities[int(i)],
                     shap_value=float(cls_vals[int(i)]),
                     error_std=float(cls_std[int(i)]),
@@ -355,10 +398,10 @@ class SHAPExplainer:
             ]
             top_neg = [
                 FeatureContribution(
-                    raw_feature=self.feature_names[int(i)],
+                    raw_feature=unit_names[int(i)],
                     display_name=disp_names[int(i)],
                     formatted_value=fmt_vals[int(i)],
-                    numeric_value=float(masker.display[int(i)]),
+                    numeric_value=float(unit_display[int(i)]),
                     modality=modalities[int(i)],
                     shap_value=float(cls_vals[int(i)]),
                     error_std=float(cls_std[int(i)]),
@@ -391,14 +434,17 @@ class SHAPExplainer:
             background_donors=len(self.backgrounds),
             permutations=self.permutations,
             varying_features=varying,
-            total_union_features=len(self.feature_names),
+            total_union_features=n_units,
             elapsed_seconds=elapsed,
             max_additivity_residual=max_residual,
             all_values=values.astype(np.float32),
             all_base_values=base_values.astype(np.float32),
-            raw_feature_names=self.feature_names,
+            raw_feature_names=unit_names,
             display_feature_names=disp_names,
             formatted_feature_values=fmt_vals,
-            numeric_display_values=masker.display,
+            numeric_display_values=unit_display,
             top3_explanations=top3_exps,
+            shap_grouping=self.grouping,
+            raw_union_features=len(self.feature_names),
+            fast_engine_used=used_fast,
         )

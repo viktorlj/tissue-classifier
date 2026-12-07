@@ -65,6 +65,7 @@ class PipelineConfig(BaseModel):
     compute_shap: bool = True
     shap_permutations: int = Field(default=4, ge=0)
     shap_background_size: int = Field(default=32, ge=4, le=64)
+    shap_grouping: Literal["cna_arms_focal", "cna_arms", "none"] = "cna_arms_focal"
     generate_html: bool = False
     true_tumor_type: Optional[str] = None
     device: Optional[str] = None

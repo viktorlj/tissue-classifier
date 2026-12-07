@@ -694,11 +694,16 @@ def _render_page2_rank1_shap(
         color="#0F172A",
         va="center",
     )
+    grouping_note = ""
+    if getattr(shap_res, "shap_grouping", "none") == "cna_arms_focal":
+        grouping_note = ", CNA arms + focal bins"
+    elif getattr(shap_res, "shap_grouping", "none") == "cna_arms":
+        grouping_note = ", CNA arms"
     canvas.text(
         0.06,
         0.903,
         f"TOPO PermutationSHAP attribution ({shap_res.background_donors} development background donors, "
-        f"{shap_res.permutations} antithetic cycles).",
+        f"{shap_res.permutations} antithetic cycles{grouping_note}).",
         fontsize=7.6,
         color="#475569",
         va="center",

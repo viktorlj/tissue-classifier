@@ -13,10 +13,10 @@ Standalone clinical and research command-line package (`tissue-classifier`) for 
 ---
 
 ## Key Features
-- **Calibrated Cross-Architecture Ensemble**: 40 frozen PyTabKit networks (`2× RealMLP + 2× TabM` × 5 folds × unweighted & balanced arms) evaluated in pure PyTorch (MPS/CPU) with LogitPool aggregation and per-class vector scaling.
+- **Calibrated Cross-Architecture Ensemble**: 40 frozen PyTabKit networks (`2× RealMLP + 2× TabM` × 5 folds × unweighted & balanced arms) evaluated in pure PyTorch (CUDA/MPS/CPU) with LogitPool aggregation and per-class vector scaling.
 - **Confidence-Tiered Clinical Policies**: Frozen thresholds for **High Confidence** (`>= 73%` Top-1: `96.2%` internal / `91.6%` external VICC accuracy), **Standard** (`>= 46%` Top-1: `90.6%` / `81.6%`), and **Top-3 Differential** (`96.0%` / `89.9%` at `100%` coverage).
 - **Scale-Invariant CNA & Fallback Mode**: 10 Mb signed-rank and winsorized-RMS CNA profiles (`hg19`, with `--genome hg38` liftover) plus `TERT` promoter hotspots (`C228T`/`C250T`). Samples missing `--seg` or `< 85%` observed-bin coverage emit `TECHNICAL_NO_CALL` by default, or route to a 40-network CNA-free fallback ensemble via `--allow-no-cna`.
-- **Exact All-Class SHAP & 4-Page Vector PDF Reports**: Coherent `PermutationSHAP` over synthetic aggregate-derived backgrounds (zero individual GENIE records redistributed) generating `report.pdf` (executive summary, Rank #1–#3 SHAP waterfalls, molecular profile & SBS-6 mutational etiology interpretation) plus optional `--html`.
+- **Fast Exact All-Class SHAP & 4-Page Vector PDF Reports**: Coherent `PermutationSHAP` accelerated via exact Layer-0 pre-activation decomposition (both RealMLP and TabM) and CNA arm + focal-outlier window grouping (`--shap-grouping cna_arms_focal|cna_arms|none`) over synthetic aggregate-derived backgrounds (zero individual GENIE records redistributed), generating `report.pdf` (executive summary, Rank #1–#3 SHAP waterfalls, molecular profile & SBS-6 mutational etiology interpretation) plus optional `--html`.
 
 ---
 

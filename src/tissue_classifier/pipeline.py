@@ -98,15 +98,17 @@ def run_pipeline(
 
         if config.compute_shap and config.shap_permutations > 0:
             logger.info(
-                "Computing coherent 5-fold Top-3 SHAP (%d donors, %d permutations)...",
+                "Computing coherent 5-fold Top-3 SHAP (%d donors, %d permutations, grouping=%s)...",
                 config.shap_background_size,
                 config.shap_permutations,
+                config.shap_grouping,
             )
             explainer = SHAPExplainer(
                 predictor=predictor,
                 ref=ref_data,
                 n_background=config.shap_background_size,
                 permutations=config.shap_permutations,
+                grouping=config.shap_grouping,
             )
             shap_result = explainer.explain(
                 packed_vector=comp.packed_vector,

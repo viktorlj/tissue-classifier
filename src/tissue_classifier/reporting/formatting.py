@@ -177,6 +177,15 @@ def format_feature_name(
     elif hgvsp_lookup and base in hgvsp_lookup and hgvsp_lookup[base]:
         gene = base.split("_", 1)[0]
         label = f"{gene} {hgvsp_lookup[base]}"
+    elif base.startswith("CNA_arm__"):
+        arm = base[len("CNA_arm__") :]
+        label = f"CNA {arm} Arm"
+    elif base.startswith("CNA_focal__chr"):
+        parts = base[len("CNA_focal__") :].split("_")
+        chrom = parts[0]
+        s_mb = int(parts[1]) // 1_000_000
+        e_mb = round(int(parts[2]) / 1_000_000)
+        label = f"CNA Focal {chrom}:{s_mb}-{e_mb} Mb"
     elif base.startswith("CNA_bin__chr"):
         parts = base.replace("CNA_bin__", "").split("_")
         chrom = parts[0]
@@ -268,6 +277,8 @@ def format_feature_value(feature_name: str, value: float) -> str:
     if feature_name == "has_observed_SV":
         return "Present" if value > 0.5 else "None"
 
+    if feature_name.startswith(("CNA_arm__", "CNA_focal__")):
+        return f"{value:+.2f} Z"
     if feature_name.startswith(("CNA_bin__", "CNA_zbin__")) or (
         feature_name.startswith("CNA_chr") and feature_name.endswith("_mean_rank")
     ) or feature_name in (

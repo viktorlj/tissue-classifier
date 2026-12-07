@@ -58,14 +58,19 @@ def predict(
     sample_id: str = typer.Option("SAMPLE", "--sample-id", help="Sample identifier"),
     config_file: Optional[Path] = typer.Option(None, "--config", help="YAML configuration file"),
     shap_permutations: int = typer.Option(
-        4, "--shap-permutations", help="Antithetic PermutationSHAP cycles (default 4; 2 for rapid ~78s SHAP; 0 to skip)"
+        4, "--shap-permutations", help="Antithetic PermutationSHAP cycles (default 4; 0 to skip)"
     ),
     shap_background: int = typer.Option(
         32, "--shap-background", help="Development background donors for SHAP (32 or 64)"
     ),
+    shap_grouping: str = typer.Option(
+        "cna_arms_focal",
+        "--shap-grouping",
+        help="SHAP feature grouping mode ('cna_arms_focal', 'cna_arms', or 'none')",
+    ),
     no_shap: bool = typer.Option(False, "--no-shap", help="Skip SHAP attribution for rapid inference"),
     html: bool = typer.Option(False, "--html", help="Also write standalone report.html"),
-    device: Optional[str] = typer.Option(None, "--device", help="Compute device ('mps' or 'cpu')"),
+    device: Optional[str] = typer.Option(None, "--device", help="Compute device ('cuda', 'mps', or 'cpu')"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable debug logging"),
 ) -> None:
     """Classify a single tumor specimen's tissue of origin and generate a clinical PDF report."""
@@ -90,6 +95,7 @@ def predict(
             compute_shap=(not no_shap and shap_permutations > 0),
             shap_permutations=0 if no_shap else shap_permutations,
             shap_background_size=shap_background,
+            shap_grouping=shap_grouping,  # type: ignore[arg-type]
             generate_html=html,
             device=device,
         )

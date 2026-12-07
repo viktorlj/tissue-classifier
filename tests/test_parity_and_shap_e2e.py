@@ -12,7 +12,11 @@ from typer.testing import CliRunner
 from tissue_classifier.cli import app
 from tissue_classifier.config import PipelineConfig, ReferenceData
 from tissue_classifier.pipeline import run_pipeline
+from tissue_classifier.prediction.explainer import SHAPExplainer, display_values
+from tissue_classifier.prediction.fast_shap import build_shap_grouping
 from tissue_classifier.prediction.predictor import TissuePredictor
+from tissue_classifier.preprocessing.compiler import compile_sample_features
+from tissue_classifier.reporting.formatting import classify_feature_modality, format_feature_name, format_feature_value
 
 
 def test_demo_samples_exact_cached_probability_parity(
@@ -105,7 +109,120 @@ def test_full_pipeline_top3_shap_additivity_and_multipage_pdf(
 
     js = json.loads(out.prediction_json_path.read_text())
     assert js["status"] == "CALLABLE"
+    assert js["shap"]["fast_engine_used"] is True
+    assert js["shap"]["shap_grouping"] == "cna_arms_focal"
     assert len(js["shap"]["top3_explanations"]) == 3
+
+
+def test_cna_grouping_partition_and_focal_detection(
+    demo_dir: Path,
+    ref_data: ReferenceData,
+    predictor_cache: dict[Path, TissuePredictor],
+) -> None:
+    """Verify CNA arm + focal-outlier grouping is a complete disjoint partition and preserves focal events."""
+    from tissue_classifier.config import PRIMARY_MODEL_DIR, ModelSpec
+
+    spec = ModelSpec.from_dir(PRIMARY_MODEL_DIR)
+    cfg = PipelineConfig(
+        maf_path=demo_dir / "SYNTH_LUNG_01.maf",
+        seg_path=demo_dir / "SYNTH_LUNG_01.seg",
+        age=68.0,
+        sex="Female",
+        genome="hg19",
+        sample_id="SYNTH_LUNG_01",
+        compute_shap=False,
+    )
+    comp = compile_sample_features(cfg, ref_data, spec, None)
+    assert comp.packed_vector is not None
+    _bg, features, coord_map, _ids = ref_data.load_shap_background(mode="primary", n_donors=32)
+    fg_disp = display_values(comp.packed_vector[None, :], coord_map, len(features))[0]
+
+    s_none = build_shap_grouping(features, coord_map, fg_disp, mode="none")
+    assert len(s_none.unit_names) == len(features)
+    assert np.array_equal(s_none.unit_coord_map, coord_map)
+
+    s_arms = build_shap_grouping(features, coord_map, fg_disp, mode="cna_arms")
+    assert s_arms.n_focal_bins == 0
+    assert 39 <= s_arms.n_cna_arms <= 41
+    assert sum(len(m) for m in s_arms.unit_members) == len(features)
+    assert len(s_arms.unit_coord_map) == len(coord_map)
+
+    s_focal = build_shap_grouping(features, coord_map, fg_disp, mode="cna_arms_focal")
+    assert s_focal.n_cna_arms >= 35
+    assert s_focal.n_focal_bins >= 1
+    assert sum(len(m) for m in s_focal.unit_members) == len(features)
+    assert len(s_focal.unit_coord_map) == len(coord_map)
+    # Every grouped CNA arm & focal unit classifies cleanly as Copy Number (CNA) with readable labels
+    for u_i, uname in enumerate(s_focal.unit_names):
+        if uname.startswith(("CNA_arm__", "CNA_focal__")):
+            assert classify_feature_modality(uname) == "Copy Number (CNA)"
+            lbl = format_feature_name(uname)
+            assert lbl.startswith("CNA ")
+            val_txt = format_feature_value(uname, float(s_focal.unit_display_values[u_i]))
+            assert val_txt.endswith(" Z")
+
+    # CNA-free feature list must pass through identically
+    _bg_nc, feats_nc, cmap_nc, _ids_nc = ref_data.load_shap_background(mode="without_cna", n_donors=8)
+    s_nc = build_shap_grouping(feats_nc, cmap_nc, np.zeros(len(feats_nc), dtype=np.float32), mode="cna_arms_focal")
+    assert s_nc.unit_names == feats_nc
+    assert np.array_equal(s_nc.unit_coord_map, cmap_nc)
+
+
+def test_fast_incremental_shap_exact_parity_with_reference(
+    demo_dir: Path,
+    ref_data: ReferenceData,
+    predictor_cache: dict[Path, TissuePredictor],
+) -> None:
+    """Verify exact (<1e-5) SHAP parity between fast Layer-0 incremental engine and shap.PermutationExplainer."""
+    from tissue_classifier.config import PRIMARY_MODEL_DIR, ModelSpec
+
+    spec = ModelSpec.from_dir(PRIMARY_MODEL_DIR)
+    active_dir = PRIMARY_MODEL_DIR.resolve()
+    if active_dir not in predictor_cache:
+        predictor_cache[active_dir] = TissuePredictor(model_dir=active_dir, spec=spec)
+    predictor = predictor_cache[active_dir]
+
+    cfg = PipelineConfig(
+        maf_path=demo_dir / "SYNTH_LUNG_01.maf",
+        seg_path=demo_dir / "SYNTH_LUNG_01.seg",
+        age=68.0,
+        sex="Female",
+        genome="hg19",
+        sample_id="SYNTH_LUNG_01",
+        compute_shap=False,
+    )
+    comp = compile_sample_features(cfg, ref_data, spec, None)
+    assert comp.packed_vector is not None
+    pred = predictor.predict_single(comp.packed_vector)
+
+    for grp, n_bg in [("cna_arms_focal", 8), ("none", 4)]:
+        exp_fast = SHAPExplainer(
+            predictor=predictor,
+            ref=ref_data,
+            n_background=n_bg,
+            permutations=1,
+            grouping=grp,  # type: ignore[arg-type]
+            use_fast_engine=True,
+        )
+        exp_ref = SHAPExplainer(
+            predictor=predictor,
+            ref=ref_data,
+            n_background=n_bg,
+            permutations=1,
+            grouping=grp,  # type: ignore[arg-type]
+            use_fast_engine=False,
+        )
+        r_fast = exp_fast.explain(comp.packed_vector, pred, usable_maf=comp.maf_result.usable_maf)
+        r_ref = exp_ref.explain(comp.packed_vector, pred, usable_maf=comp.maf_result.usable_maf)
+
+        assert r_fast.fast_engine_used is True
+        assert r_ref.fast_engine_used is False
+        assert r_fast.raw_feature_names == r_ref.raw_feature_names
+        assert r_fast.max_additivity_residual < 2e-5
+        max_val_diff = float(np.max(np.abs(r_fast.all_values - r_ref.all_values)))
+        max_base_diff = float(np.max(np.abs(r_fast.all_base_values - r_ref.all_base_values)))
+        assert max_val_diff < 1e-5, f"Parity mismatch ({grp}): max_val_diff={max_val_diff:.3e}"
+        assert max_base_diff < 1e-5, f"Base value mismatch ({grp}): max_base_diff={max_base_diff:.3e}"
 
 
 def test_cli_info_validate_and_predict(tmp_path: Path, project_root: Path) -> None:

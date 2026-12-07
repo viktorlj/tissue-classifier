@@ -43,7 +43,11 @@ def resolve_compute_device(requested: Optional[str] = None) -> str:
     if requested is not None:
         if requested == "mps" and not torch.backends.mps.is_available():
             return "cpu"
+        if requested == "cuda" and not torch.cuda.is_available():
+            return "cpu"
         return requested
+    if torch.cuda.is_available():
+        return "cuda"
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
